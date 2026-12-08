@@ -1,164 +1,97 @@
-//! SigmaOS-rwlocks — CLI over the persistent rwlocks-item store.
-//!
-//! Commands:
-//!   rwlocks-item add <id> <name> [kind] [detail]
-//!   rwlocks-item list
-//!   event add <id> <subject> [detail] [timestamp]
-//!   event list
-//!   stats
-//!
-//! Store location: `--store PATH`, `$SIGMAOS_RWLOCKS_STORE`, else
-//! `$XDG_STATE_HOME/sigmaos/rwlocks.db`.
-
-use std::path::PathBuf;
+//! rwlocks — reader/writer stress and probe CLI.
+use std::env;
 use std::process::ExitCode;
-use std::time::{SystemTime, UNIX_EPOCH};
-
-use rwlocks::{Event, Rwlocks, RwlocksItem};
-
-fn fail(msg: impl std::fmt::Display) -> ExitCode {
-    eprintln!("sigmaos-rwlocks: {msg}");
-    ExitCode::FAILURE
-}
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::Instant;
 
 fn usage() -> ! {
-    eprintln!(
-        "usage: sigmaos-rwlocks [--store PATH] <command>\n\
-         \n\
-         commands:\n\
-         \x20 rwlocks-item add <id> <name> [kind] [detail]\n\
-         \x20 rwlocks-item list\n\
-         \x20 event add <id> <subject> [detail] [timestamp]\n\
-         \x20 event list\n\
-         \x20 stats"
-    );
+    eprintln!("usage:");
+    eprintln!("  rwlocks stress <threads> <iters>   mixed readers/writers correctness");
+    eprintln!("  rwlocks try                     try_read/try_write demo");
     std::process::exit(2);
 }
 
-fn store_path(args: &[String]) -> Result<(PathBuf, Vec<String>), ExitCode> {
-    let mut path = std::env::var("SIGMAOS_RWLOCKS_STORE")
-        .map(PathBuf::from)
-        .ok()
-        .or_else(|| {
-            std::env::var("XDG_STATE_HOME")
-                .ok()
-                .map(|d| PathBuf::from(d).join("sigmaos/rwlocks.db"))
-        })
-        .or_else(|| {
-            std::env::var("HOME")
-                .ok()
-                .map(|h| PathBuf::from(h).join(".local/state/sigmaos/rwlocks.db"))
-        })
-        .unwrap_or_else(|| PathBuf::from("rwlocks.db"));
-    let mut rest = Vec::new();
-    let mut it = args.iter();
-    while let Some(a) = it.next() {
-        if a == "--store" {
-            match it.next() {
-                Some(p) => path = PathBuf::from(p),
-                None => return Err(fail("--store requires a path")),
+fn stress(threads: usize, iters: usize) -> ExitCode {
+    let lock = Arc::new(rwlocks::RwLock::new(0u64));
+    let reads = Arc::new(AtomicU64::new(0));
+    let writes = Arc::new(AtomicU64::new(0));
+    let start = Instant::now();
+    let mut hs = Vec::new();
+    for t in 0..threads {
+        let lock = Arc::clone(&lock);
+        let reads = Arc::clone(&reads);
+        let writes = Arc::clone(&writes);
+        hs.push(std::thread::spawn(move || {
+            for i in 0..iters {
+                if (t + i) % 4 == 0 {
+                    let mut w = lock.write();
+                    *w += 1;
+                    writes.fetch_add(1, Ordering::Relaxed);
+                } else {
+                    let r = lock.read();
+                    std::hint::black_box(*r);
+                    reads.fetch_add(1, Ordering::Relaxed);
+                }
             }
-        } else {
-            rest.push(a.clone());
+        }));
+    }
+    for h in hs {
+        h.join().unwrap();
+    }
+    let total = *lock.read();
+    let want = (0..threads * iters).filter(|i| i % 4 == 0).count() as u64
+        + (0..threads)
+            .map(|t| (0..iters).filter(|i| (t + i) % 4 == 0).count() as u64)
+            .sum::<u64>()
+        - (0..threads * iters).filter(|i| i % 4 == 0).count() as u64;
+    // Expected writes: per-thread count of (t+i)%4==0
+    let mut expected = 0u64;
+    for t in 0..threads {
+        for i in 0..iters {
+            if (t + i) % 4 == 0 {
+                expected += 1;
+            }
         }
     }
-    Ok((path, rest))
+    let _ = want;
+    let elapsed = start.elapsed();
+    println!(
+        "threads={threads} iters={iters} writes={total} expected={expected} reads={} elapsed={elapsed:?}",
+        reads.load(Ordering::Relaxed)
+    );
+    if total == expected {
+        ExitCode::SUCCESS
+    } else {
+        eprintln!("rwlocks: write count mismatch");
+        ExitCode::FAILURE
+    }
 }
 
-fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
+fn try_lock() -> ExitCode {
+    let l = rwlocks::RwLock::new(7);
+    {
+        let r = l.read();
+        println!("read={} try_write={}", *r, l.try_write().is_some());
+    }
+    {
+        let mut w = l.write();
+        *w = 9;
+        println!("write=9 try_read={}", l.try_read().is_some());
+    }
+    println!("final={}", *l.read());
+    ExitCode::SUCCESS
 }
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.iter().any(|a| a == "--help" || a == "-h") {
-        usage();
-    }
-    let (path, rest) = match store_path(&args) {
-        Ok(v) => v,
-        Err(code) => return code,
-    };
-    let mut store = match Rwlocks::load_from(&path) {
-        Ok(s) => s,
-        Err(e) => return fail(format!("cannot load {}: {e}", path.display())),
-    };
-    let (cmd, rest) = match rest.split_first() {
-        Some((c, sub)) => (c.as_str(), sub),
-        None => usage(),
-    };
-
-    let mut dirty = false;
-    match cmd {
-        "rwlocks-item" => match rest.first().map(String::as_str) {
-            Some("add") => {
-                let (id, name) = match (rest.get(1), rest.get(2)) {
-                    (Some(i), Some(n)) => (i.clone(), n.clone()),
-                    _ => usage(),
-                };
-                let kind = rest.get(3).cloned().unwrap_or_else(|| "default".into());
-                let detail = rest.get(4).cloned().unwrap_or_default();
-                match store.add_rwlocks_item(RwlocksItem {
-                    id,
-                    name,
-                    kind,
-                    detail,
-                }) {
-                    Ok(()) => dirty = true,
-                    Err(e) => return fail(e),
-                }
-            }
-            Some("list") => {
-                for it in store.rwlocks_items() {
-                    println!("{}\t{}\t{}\t{}", it.id, it.name, it.kind, it.detail);
-                }
-            }
-            _ => usage(),
-        },
-        "event" => match rest.first().map(String::as_str) {
-            Some("add") => {
-                let (id, subject) = match (rest.get(1), rest.get(2)) {
-                    (Some(i), Some(s)) => (i.clone(), s.clone()),
-                    _ => usage(),
-                };
-                let detail = rest.get(3).cloned().unwrap_or_default();
-                let timestamp = match rest.get(4) {
-                    Some(t) => match t.parse::<u64>() {
-                        Ok(v) => v,
-                        Err(_) => return fail(format!("invalid timestamp: {t}")),
-                    },
-                    None => now(),
-                };
-                match store.add_event(Event {
-                    id,
-                    subject,
-                    detail,
-                    timestamp,
-                }) {
-                    Ok(()) => dirty = true,
-                    Err(e) => return fail(e),
-                }
-            }
-            Some("list") => {
-                for e in store.events() {
-                    println!("{}\t{}\t{}\t{}", e.id, e.subject, e.timestamp, e.detail);
-                }
-            }
-            _ => usage(),
-        },
-        "stats" => {
-            println!("rwlocks-items: {}", store.rwlocks_item_count());
-            println!("events: {}", store.event_count());
+    let args: Vec<String> = env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        Some("stress") if args.len() == 3 => {
+            let t: usize = args[1].parse().unwrap_or_else(|_| usage());
+            let i: usize = args[2].parse().unwrap_or_else(|_| usage());
+            stress(t, i)
         }
+        Some("try") => try_lock(),
         _ => usage(),
     }
-
-    if dirty {
-        if let Err(e) = store.save_to(&path) {
-            return fail(format!("cannot save {}: {e}", path.display()));
-        }
-    }
-    ExitCode::SUCCESS
 }
