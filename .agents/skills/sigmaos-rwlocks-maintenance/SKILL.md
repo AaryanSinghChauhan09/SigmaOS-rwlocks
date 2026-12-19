@@ -1,6 +1,6 @@
 ---
 name: sigmaos-rwlocks-maintenance
-description: Maintain SigmaOS-rwlocks (system): rwlocks component
+description: "Maintain SigmaOS-rwlocks (system): rwlocks component"
 ---
 
 # SigmaOS-rwlocks Maintenance & Parity Skill
