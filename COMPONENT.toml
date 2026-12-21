@@ -7,7 +7,7 @@ description = "writer-preferring reader/writer locks"
 upstream = []
 
 [contract]
-provides = ["component"]
+provides = ["sigmaos-rwlocks"]
 depends_on = []
 
 [maturity]
