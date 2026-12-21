@@ -3,7 +3,7 @@ name = "SigmaOS-rwlocks"
 tier = 2
 stability = "beta"
 language = "rust"
-description = "rwlocks component"
+description = "writer-preferring reader/writer locks"
 upstream = []
 
 [contract]

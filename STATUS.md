@@ -4,7 +4,7 @@
 
 ## 1. Current Working Status
 
-- **Description:** rwlocks component
+- **Description:** writer-preferring reader/writer locks
 - **Working State:** **Implemented & Tested**
 - **Component Metadata:** Name `SigmaOS-rwlocks` · Version `0.1.0` · Kind `kernel_subsystem` · Category `Kernel`
 - **Declared Maturity:** `Implemented` | **Active Registry (`COMPONENTS-ACTIVE.toml`):** No
