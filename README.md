@@ -1,6 +1,6 @@
 # SigmaOS-rwlocks
 
-- **Description:** rwlocks component
+- **Description:** writer-preferring reader/writer locks
 - **Language:** rust · **Maturity:** Implemented
 - **Implementation:** Rust crate — 2 source file(s), ~359 non-empty LOC
 - **Tests:** `tests/` present
