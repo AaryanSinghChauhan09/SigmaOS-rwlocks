@@ -4,7 +4,7 @@ rwlocks component
 
 ## Component contract
 
-- **Provides:** component
+- **Provides:** `sigmaos-rwlocks`
 - **Maturity:** Implemented
 - **Language:** rust
 
